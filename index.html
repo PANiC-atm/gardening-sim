@@ -1,0 +1,478 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Plant Care Game</title>
+<style>
+  :root{
+    --bg:#0b1220;
+    --card:#0f1724;
+    --accent:#6ee7b7;
+    --muted:#94a3b8;
+    --danger:#ff6b6b;
+    --good:#9ae6b4;
+  }
+  html,body{height:100%;margin:0;background:linear-gradient(180deg,var(--bg),#071020);color:#e6eef6;font-family:Inter,ui-sans-serif,system-ui,Segoe UI,Roboto,"Helvetica Neue",Arial}
+  .container{width:980px;max-width:96%;margin:28px auto;display:grid;grid-template-columns:1fr 320px;gap:18px}
+  header{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+  h1{font-size:20px;margin:0}
+  .money{background:var(--card);padding:12px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.45);min-width:220px;text-align:right}
+  .money b{display:block;font-size:22px}
+  .board{background:linear-gradient(180deg,rgba(255,255,255,.02),rgba(255,255,255,.01));padding:18px;border-radius:12px;box-shadow:0 6px 18px rgba(0,0,0,.55)}
+  .slots{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+  .slot{background:rgba(255,255,255,.02);padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,.03);min-height:150px;display:flex;flex-direction:column;justify-content:space-between}
+  .slot h3{margin:0 0 6px 0;font-size:14px;color:var(--muted)}
+  .controls{display:flex;gap:8px;align-items:center}
+  select,button{padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.06);background:transparent;color:inherit}
+  button.primary{background:var(--accent);color:#052218;border:none;cursor:pointer}
+  .progress-wrap{width:100%;background:rgba(255,255,255,.04);height:12px;border-radius:8px;overflow:hidden;margin:8px 0}
+  .progress{height:12px;border-radius:8px;width:0%;background:linear-gradient(90deg,var(--good),var(--accent))}
+  .status{font-size:13px;color:var(--muted);margin-top:6px}
+  .small{font-size:12px;color:var(--muted)}
+  .dead{color:var(--danger);font-weight:600}
+  footer{grid-column:1/-1;margin-top:10px;color:var(--muted);font-size:13px;text-align:center}
+  .row{display:flex;gap:8px;align-items:center}
+  .slot-actions{display:flex;gap:6px}
+  .muted-btn{background:transparent;border:1px dashed rgba(255,255,255,.03);padding:6px 8px;border-radius:8px;color:var(--muted)}
+  .tiny{font-size:12px;padding:6px 8px}
+</style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>Plant Care — Grow & Harvest</h1>
+      <div class="money">
+        <div class="small">Money</div>
+        <b id="money">$0</b>
+        <div class="small" id="lastSaved">Last saved: —</div>
+      </div>
+    </header>
+
+    <div class="board">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <div><strong>Farm</strong><div class="small">4 slots — Wheat, Corn, Tomato, Potato</div></div>
+        <div class="small">Tip: growth continues while the page is closed (timestamps are used)</div>
+      </div>
+
+      <div class="slots" id="slotsContainer">
+        <!-- slots inserted here -->
+      </div>
+    </div>
+
+    <aside style="display:flex;flex-direction:column;gap:12px">
+      <div class="money" style="padding:16px">
+        <div class="small">Plant info</div>
+        <div style="margin-top:10px">
+          <div class="small">Wheat — 10 minutes (halfway at 5m) — $10</div>
+          <div class="small">Corn — 30 minutes (halfway at 15m) — $20</div>
+          <div class="small">Tomato — 60 minutes (halfway at 30m) — $50</div>
+          <div class="small">Potato — 180 minutes (halfway at 90m) — $75</div>
+        </div>
+      </div>
+
+      <div class="money" style="padding:12px;text-align:left">
+        <div class="small"><strong>Controls</strong></div>
+        <div class="small" style="margin-top:8px">- Plant into an empty slot.<br>- When a plant reaches halfway it stops — click <em>Water</em> to resume.<br>- If not watered within 24 hours from halfway, it dies.</div>
+      </div>
+    </aside>
+
+    <footer>
+      Built with timestamps & localStorage — hostable on GitHub Pages.
+    </footer>
+  </div>
+
+<script>
+/*
+Plant care game
+State persisted to localStorage under key "plant_game_state"
+Structure:
+{
+  money: number,
+  slots: [
+    { type: 'wheat'|'corn'|'tomato'|'potato' | null,
+      plantedAt: ms | null,
+      wateredAt: ms | null, // when user clicked water (may be before or after half, handled in logic)
+      harvested: boolean,
+      id: 0..3
+    }, ...
+  ],
+  lastSaved: ms
+}
+*/
+(() => {
+  const STORAGE_KEY = 'plant_game_state_v1';
+  const TYPES = {
+    wheat: {name:'Wheat', minutes:10, price:10},
+    corn:  {name:'Corn', minutes:30, price:20},
+    tomato:{name:'Tomato', minutes:60, price:50},
+    potato:{name:'Potato', minutes:180, price:75}
+  };
+  const MS_IN_MIN = 60*1000;
+  const DEATH_AFTER_MS = 24 * 60 * 60 * 1000; // 24 hours after halfway
+
+  // initial state
+  function defaultState(){
+    return {
+      money: 0,
+      slots: Array.from({length:4}, (_,i) => ({
+        id:i, type: null, plantedAt: null, wateredAt: null, harvested:false
+      })),
+      lastSaved: Date.now()
+    };
+  }
+
+  // load/save helpers
+  function loadState(){
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return defaultState();
+      const parsed = JSON.parse(raw);
+      // basic validation
+      if (!parsed.slots || !Array.isArray(parsed.slots)) return defaultState();
+      return parsed;
+    } catch(e){
+      console.error('Load error', e);
+      return defaultState();
+    }
+  }
+  function saveState(){
+    state.lastSaved = Date.now();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    document.getElementById('lastSaved').textContent = 'Last saved: ' + new Date(state.lastSaved).toLocaleString();
+    renderMoney();
+  }
+
+  // utilities for time formatting
+  function fmtMs(ms){
+    if (ms <= 0) return '0s';
+    let s = Math.floor(ms/1000);
+    const days = Math.floor(s/86400); s%=86400;
+    const hrs = Math.floor(s/3600); s%=3600;
+    const mins = Math.floor(s/60); s%=60;
+    let parts=[];
+    if (days) parts.push(days+'d');
+    if (hrs) parts.push(hrs+'h');
+    if (mins) parts.push(mins+'m');
+    if (s) parts.push(s+'s');
+    return parts.join(' ') || '0s';
+  }
+
+  // get durations in ms for type
+  function getTotalMs(type){
+    return TYPES[type].minutes * MS_IN_MIN;
+  }
+  function getHalfMs(type){
+    return getTotalMs(type) / 2;
+  }
+
+  // derive slot status from timestamps (stateless computation)
+  // returns { status:'empty'|'growing'|'waiting'|'dead'|'ready', progress:0..1, timeText, canWater, canHarvest }
+  function computeSlotState(slot){
+    if (!slot.type) return {status:'empty',progress:0, timeText:'Empty', canWater:false, canHarvest:false};
+    const now = Date.now();
+    const totalMs = getTotalMs(slot.type);
+    const halfMs = totalMs/2;
+    const plantedAt = slot.plantedAt;
+    // sanity
+    if (!plantedAt) return {status:'empty',progress:0,timeText:'Empty',canWater:false,canHarvest:false};
+
+    const halfAt = plantedAt + halfMs;
+
+    // if not reached half yet
+    if (now < halfAt){
+      const progress = (now - plantedAt) / totalMs;
+      const remaining = totalMs - (now - plantedAt);
+      return {
+        status:'growing',
+        progress: Math.min(Math.max(progress,0),1),
+        timeText: 'Growing — ' + fmtMs(remaining) + ' to halfway/full',
+        canWater:false,
+        canHarvest:false
+      };
+    }
+
+    // reached at least half
+    // has plant been watered at any time?
+    if (!slot.wateredAt){
+      // waiting for water, check death window
+      const timeSinceHalf = now - halfAt;
+      if (timeSinceHalf >= DEATH_AFTER_MS){
+        return {
+          status:'dead',
+          progress:0.0,
+          timeText: 'Died — not watered within 24h',
+          canWater:false,
+          canHarvest:false
+        };
+      } else {
+        const left = DEATH_AFTER_MS - timeSinceHalf;
+        return {
+          status:'waiting',
+          progress:0.5,
+          timeText: 'Waiting for water — dies in ' + fmtMs(left),
+          canWater:true,
+          canHarvest:false
+        };
+      }
+    }
+
+    // plant was watered at some timestamp
+    // watering before half: we treat growth resuming only from half point (per rules)
+    const wateredEffective = Math.max(slot.wateredAt, halfAt);
+    const fullAt = wateredEffective + halfMs;
+
+    // If watering happened after the death window, plant would already be dead; but we should detect that:
+    if (slot.wateredAt > halfAt + DEATH_AFTER_MS){
+      // water too late -> plant already dead
+      return {
+        status:'dead',
+        progress:0,
+        timeText:'Died — watered too late',
+        canWater:false,
+        canHarvest:false
+      };
+    }
+
+    if (now < fullAt){
+      const progressed = (now - wateredEffective) / halfMs;
+      return {
+        status:'growing',
+        progress: Math.min(0.5 + progressed*0.5, 0.999999),
+        timeText: 'Growing after water — ' + fmtMs(fullAt - now) + ' to full',
+        canWater:false,
+        canHarvest:false
+      };
+    } else {
+      // fully grown
+      return {
+        status:'ready',
+        progress:1.0,
+        timeText:'Fully grown — ready to harvest ($' + TYPES[slot.type].price + ')',
+        canWater:false,
+        canHarvest:true
+      };
+    }
+  }
+
+  // UI rendering
+  function renderSlots(){
+    const container = document.getElementById('slotsContainer');
+    container.innerHTML = '';
+    state.slots.forEach((slot, idx) => {
+      const s = computeSlotState(slot);
+      const el = document.createElement('div');
+      el.className = 'slot';
+      el.innerHTML = `
+        <div>
+          <h3>Slot ${idx+1}</h3>
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div style="font-weight:700">${slot.type ? TYPES[slot.type].name : 'Empty'}</div>
+            <div class="small">${slot.type ? (new Date(slot.plantedAt)).toLocaleString() : ''}</div>
+          </div>
+          <div class="progress-wrap" aria-hidden="true">
+            <div class="progress" id="progress-${idx}" style="width:${Math.round(s.progress*100)}%"></div>
+          </div>
+          <div class="status" id="status-${idx}">${s.timeText}</div>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <div class="controls" id="controls-${idx}">
+            <!-- controls filled below -->
+          </div>
+          <div class="small">Type / Plant:</div>
+          <div class="row">
+            <select id="select-${idx}">
+              <option value="">-- select plant --</option>
+              <option value="wheat">Wheat (10m)</option>
+              <option value="corn">Corn (30m)</option>
+              <option value="tomato">Tomato (60m)</option>
+              <option value="potato">Potato (180m)</option>
+            </select>
+            <button class="primary tiny" id="plant-${idx}">Plant</button>
+          </div>
+        </div>
+      `;
+      container.appendChild(el);
+
+      // populate controls depending on state
+      const controlsEl = el.querySelector(`#controls-${idx}`);
+      if (s.status === 'empty'){
+        controlsEl.innerHTML = `<div class="small">Slot is empty</div>`;
+      } else if (s.status === 'growing'){
+        controlsEl.innerHTML = `<div class="small">Growing</div>
+                                <div class="slot-actions">
+                                  <button class="muted-btn tiny" id="force-harvest-${idx}" ${s.canHarvest?'':'disabled'}>Harvest</button>
+                                </div>`;
+      } else if (s.status === 'waiting'){
+        controlsEl.innerHTML = `<div class="small">Waiting for water</div>
+                                <div class="slot-actions">
+                                  <button class="primary tiny" id="water-${idx}">Water</button>
+                                  <button class="muted-btn tiny" id="abandon-${idx}">Remove</button>
+                                </div>`;
+      } else if (s.status === 'dead'){
+        controlsEl.innerHTML = `<div class="dead">Dead</div>
+                                <div class="slot-actions">
+                                  <button class="muted-btn tiny" id="remove-${idx}">Remove</button>
+                                </div>`;
+      } else if (s.status === 'ready'){
+        controlsEl.innerHTML = `<div style="color:var(--good);font-weight:700">Ready!</div>
+                                <div class="slot-actions">
+                                  <button class="primary tiny" id="harvest-${idx}">Harvest ($${TYPES[slot.type].price})</button>
+                                  <button class="muted-btn tiny" id="remove-${idx}">Clear</button>
+                                </div>`;
+      }
+
+      // set select default to slot type if occupied
+      const sel = el.querySelector(`#select-${idx}`);
+      if (slot.type) sel.value = slot.type;
+      // attach listeners
+      el.querySelector(`#plant-${idx}`).addEventListener('click', () => {
+        const choice = sel.value;
+        if (!choice) { alert('Choose a plant to plant.'); return; }
+        if (slot.type){
+          if (!confirm('This slot already has a plant. Replace it? (existing plant will be removed)')) return;
+        }
+        plantSeed(idx, choice);
+      });
+
+      if (el.querySelector(`#water-${idx}`)){
+        el.querySelector(`#water-${idx}`).addEventListener('click', () => {
+          waterPlant(idx);
+        });
+      }
+      if (el.querySelector(`#harvest-${idx}`)){
+        el.querySelector(`#harvest-${idx}`).addEventListener('click', () => {
+          harvestPlant(idx);
+        });
+      }
+      if (el.querySelector(`#remove-${idx}`)){
+        el.querySelector(`#remove-${idx}`).addEventListener('click', () => {
+          removePlant(idx);
+        });
+      }
+      if (el.querySelector(`#abandon-${idx}`)){
+        el.querySelector(`#abandon-${idx}`).addEventListener('click', () => {
+          if (confirm('Remove this plant? It will be lost.')) removePlant(idx);
+        });
+      }
+      if (el.querySelector(`#force-harvest-${idx}`)){
+        el.querySelector(`#force-harvest-${idx}`).addEventListener('click', () => {
+          harvestPlant(idx);
+        });
+      }
+
+    });
+    renderMoney();
+  }
+
+  function renderMoney(){
+    document.getElementById('money').textContent = '$' + (state.money||0);
+    document.getElementById('lastSaved').textContent = 'Last saved: ' + (state.lastSaved ? new Date(state.lastSaved).toLocaleString() : '—');
+  }
+
+  // actions
+  function plantSeed(idx, type){
+    state.slots[idx].type = type;
+    state.slots[idx].plantedAt = Date.now();
+    state.slots[idx].wateredAt = null;
+    state.slots[idx].harvested = false;
+    saveState();
+    renderSlots();
+  }
+
+  function waterPlant(idx){
+    const slot = state.slots[idx];
+    if (!slot.type) return;
+    // set wateredAt to now
+    slot.wateredAt = Date.now();
+    saveState();
+    renderSlots();
+  }
+
+  function harvestPlant(idx){
+    const slot = state.slots[idx];
+    if (!slot.type) return;
+    const s = computeSlotState(slot);
+    if (s.status !== 'ready') {
+      alert('Not ready to harvest yet.');
+      return;
+    }
+    const gain = TYPES[slot.type].price;
+    state.money = (state.money || 0) + gain;
+    // clear slot
+    state.slots[idx] = { id: idx, type:null, plantedAt:null, wateredAt:null, harvested:false };
+    saveState();
+    renderSlots();
+    alert('Harvested! You gained $' + gain);
+  }
+
+  function removePlant(idx){
+    state.slots[idx] = { id: idx, type:null, plantedAt:null, wateredAt:null, harvested:false };
+    saveState();
+    renderSlots();
+  }
+
+  // Initialization
+  let state = loadState();
+  // ensure slots length 4
+  if (!state.slots || state.slots.length !== 4) state.slots = Array.from({length:4}, (_,i) => ({id:i,type:null,plantedAt:null,wateredAt:null,harvested:false}));
+
+  // update loop
+  renderSlots();
+  setInterval(() => {
+    // periodic re-render and auto-handle deaths: if waiting and more than 24h passed, mark dead by clearing slot
+    let changed = false;
+    const now = Date.now();
+    state.slots.forEach((slot, idx) => {
+      if (!slot.type) return;
+      const totalMs = getTotalMs(slot.type);
+      const halfMs = totalMs / 2;
+      const plantedAt = slot.plantedAt;
+      const halfAt = plantedAt + halfMs;
+      if (now >= halfAt && !slot.wateredAt){
+        const timeSinceHalf = now - halfAt;
+        if (timeSinceHalf >= DEATH_AFTER_MS){
+          // plant died — clear slot
+          state.slots[idx] = { id: idx, type:null, plantedAt:null, wateredAt:null, harvested:false };
+          changed = true;
+        }
+      }
+      // also catch case where wateredAt is after death window (water too late) — treat as dead
+      if (slot.wateredAt && slot.wateredAt > halfAt + DEATH_AFTER_MS){
+        state.slots[idx] = { id: idx, type:null, plantedAt:null, wateredAt:null, harvested:false };
+        changed = true;
+      }
+      // if fully grown and left harvested=false, we leave until user harvests
+    });
+    if (changed) saveState();
+    // update progress bars/texts without saving
+    updateProgressElements();
+  }, 1000);
+
+  function updateProgressElements(){
+    state.slots.forEach((slot, idx) => {
+      const s = computeSlotState(slot);
+      const progressEl = document.getElementById('progress-' + idx);
+      const statusEl = document.getElementById('status-' + idx);
+      if (progressEl) progressEl.style.width = Math.round(s.progress*100) + '%';
+      if (statusEl) statusEl.textContent = s.timeText;
+    });
+  }
+
+  // save periodically (in case user leaves)
+  setInterval(() => {
+    saveState();
+  }, 30*1000);
+
+  // make sure we save when leaving
+  window.addEventListener('beforeunload', () => {
+    saveState();
+  });
+
+  // initial render of money & lastSaved
+  renderMoney();
+
+})();
+</script>
+</body>
+</html>
